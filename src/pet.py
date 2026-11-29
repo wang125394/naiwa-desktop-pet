@@ -1043,6 +1043,40 @@ class Pet(QWidget):
             if dur < 0.75 and (p - self.press_pt).manhattanLength() < 14:
                 self.handle_desktop_click(p)
         self.prev_down = down
+        # 右键召唤：在桌面空白处点右键，奶蛙就"啪"地出现在鼠标旁边
+        rdown = bool(user32.GetAsyncKeyState(0x02) & 0x8000)
+        if rdown and not getattr(self, "prev_rdown", False):
+            self.rpress_pt = p
+            self.rpress_t = time.time()
+        elif not rdown and getattr(self, "prev_rdown", False):
+            if (time.time() - self.rpress_t) < 0.6 and \
+                    (p - self.rpress_pt).manhattanLength() < 14:
+                self.summon(p)
+        self.prev_rdown = rdown
+
+    def summon(self, pt):
+        """右键召唤：把奶蛙移到鼠标旁边并大笑打招呼"""
+        try:
+            if self.dialog or (self.busy_states() and self.state != "idle"):
+                return
+            scr = self.screen_geo()
+            ppx = QPoint(int(pt.x()), int(pt.y()))
+            if any(c in DESKTOP_CLASSES for c in window_class_at(ppx.x(), ppx.y())) is False:
+                return
+            fx = pt.x() + self.draw_w * 0.30
+            fy = pt.y() + self.H * 0.30
+            fx = max(scr.left() + self.Ww * 0.55, min(fx, scr.right() - self.Ww * 0.30))
+            fy = max(scr.top() + self.Hh * 0.60, min(fy, scr.bottom() - 54))
+            self.feet = QPointF(float(fx), float(fy))
+            self.mirror = False
+            self.away_run = False
+            self._sprint_beat = -1
+            self.sync_window()
+            self.set_state("laugh2")
+            self.after_eat_leave = False
+            play_sound("ding.wav")
+        except Exception:
+            pass
 
     def handle_desktop_click(self, pt):
         if self.busy_states() or self.state == "point_ask" or self.menu_open or self.dialog:
