@@ -1,0 +1,18 @@
+# 打包中间产物
+build/*.log
+build/*.png
+build/*.wav
+build/__pycache__/
+build/奶蛙桌宠/
+build/*.toc
+build/*.pyz
+build/base_library.zip
+build/*.pkg
+build/xref-*
+build/warn-*
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
