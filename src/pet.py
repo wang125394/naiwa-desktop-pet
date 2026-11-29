@@ -15,7 +15,8 @@ import threading
 from ctypes import wintypes as w
 
 import numpy as np
-from PyQt5.QtCore import Qt, QTimer, QPoint, QPointF, QRect, QRectF, pyqtSignal, QElapsedTimer
+from PyQt5.QtCore import (Qt, QTimer, QPoint, QPointF, QRect, QRectF, pyqtSignal, QElapsedTimer,
+                          QSettings)
 from PyQt5.QtGui import (QPixmap, QPainter, QColor, QTransform, QImage, QIcon, QFont,
                          QRegion, QBitmap, QCursor, QPen, QBrush, QPainterPath,
                          QRadialGradient)
@@ -422,9 +423,13 @@ class Pet(QWidget):
         self.pos_ = None
         self.drag = None
         self.prev_down = False
+        self.prev_rdown = False
         self.press_pt = QPoint()
         self.press_t = 0.0
         self.drag_files = None
+        # 右键召唤开关：默认开启，可随时关（设置会记住）
+        self.qsettings = QSettings("NaiwaPet", "NaiwaPet")
+        self.summon_enabled = self.qsettings.value("summon_enabled", True, type=bool)
 
         self.walk_target = None
         self.eat_to = None
@@ -981,12 +986,27 @@ class Pet(QWidget):
             act = color_menu.addAction(label)
             act.triggered.connect(lambda _, ii=i: self.apply_color(ii))
         m.addSeparator()
+        act_sum = m.addAction("召唤到鼠标这里")
+        act_sum.triggered.connect(lambda: self.summon(QCursor.pos()))
+        ac = m.addAction("右键召唤开关")
+        ac.setCheckable(True)
+        ac.setChecked(self.summon_enabled)
+        ac.triggered.connect(self.toggle_summon)
+        m.addSeparator()
         act_quit = m.addAction("退出程序")
         act_quit.triggered.connect(self.close_pet)
         return m
 
     def apply_height(self, H):
         self.set_height(H)
+
+    def toggle_summon(self, on):
+        self.summon_enabled = bool(on)
+        try:
+            self.qsettings.setValue("summon_enabled", self.summon_enabled)
+            self.qsettings.sync()
+        except Exception:
+            pass
 
     def apply_color(self, idx):
         self.color_idx = idx
@@ -1049,7 +1069,7 @@ class Pet(QWidget):
             self.rpress_pt = p
             self.rpress_t = time.time()
         elif not rdown and getattr(self, "prev_rdown", False):
-            if (time.time() - self.rpress_t) < 0.6 and \
+            if self.summon_enabled and (time.time() - self.rpress_t) < 0.6 and \
                     (p - self.rpress_pt).manhattanLength() < 14:
                 self.summon(p)
         self.prev_rdown = rdown
