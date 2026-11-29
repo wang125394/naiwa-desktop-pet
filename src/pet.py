@@ -600,8 +600,16 @@ class Pet(QWidget):
     def sync_window(self):
         self.move(int(self.feet.x() - self.anchor_x), int(self.feet.y() - self.anchor_y))
 
-    # 指人姿势里“指尖”的画布坐标（归一化，从 point.png 的 alpha 实测得到）
-    HAND_FX, HAND_FY = 0.087, 0.590
+    # 歪头指文件姿势里“指尖”的画布坐标（归一化，从 point.png 的 alpha 实测得到）
+    HAND_FX, HAND_FY = 0.090, 0.343
+
+    def tip_h_stand(self):
+        """站直时指尖离地面的高度（像素）"""
+        return self.draw_h - self.ground_off - self.HAND_FY * self.draw_h
+
+    def tip_dx_stand(self):
+        """站直时指尖相对脚底中心的水平偏移（向左为正，单位像素）"""
+        return (0.5 - self.HAND_FX) * self.draw_w
 
     def hand_global(self):
         """指着文件的那只手的屏幕坐标（随缩放/镜像/下蹲换算）"""
@@ -618,12 +626,24 @@ class Pet(QWidget):
                 self.overlay = PointerOverlay(self)
             icon = QRectF(self.icon_rect) if self.icon_rect is not None else QRectF(self.feet.x() - 20,
                                                                                     self.feet.y() - 40, 40, 40)
-            # 指尖天然比脚高很多：文件低就蹲下来，蹲到指尖和文件差不多高
-            tip_h = self.draw_h - self.ground_off - self.HAND_FY * self.draw_h
-            want = self.feet.y() - icon.center().y()
-            self.point_k = max(0.72, min(1.0, want / max(1.0, tip_h)))
-            # 侧身：朝文件那一侧歪过去
-            self.point_lean = 7.0 if self.mirror else -7.0
+            # 站着指：指尖要落在文件“中间高度”上。人物偏高就往下站一点，绝不蹲成一团
+            tip_h = self.tip_h_stand()
+            want = self.feet.y() - icon.center().y()          # 站立时指尖超出文件中心多少
+            if want > 0:
+                k = max(0.86, min(1.0, want / max(1.0, tip_h)))
+            else:
+                k = 1.0
+            self.point_k = k
+            if k > 0.97:
+                # 还是偏高就整只往下挪一点（幅度很小，看起来像在“走近一步”）
+                dy = (icon.center().y() + tip_h) - self.feet.y()
+                scr = self.screen_geo()
+                ny = min(self.feet.y() + dy, scr.bottom() - 30)
+                if abs(dy) > 1 and ny > self.feet.y():
+                    self.feet = QPointF(self.feet.x(), ny)
+                    self.sync_window()
+            # 歪头已经画在图里了，这里只做很轻的侧倾，避免整体歪成“摔倒”
+            self.point_lean = 3.0 if self.mirror else -3.0
             self.overlay.place(self.hand_global(), icon)
             self.overlay.show()
         except Exception:
@@ -1164,12 +1184,15 @@ class Pet(QWidget):
         else:
             side = 1 if from_right else -1
         self.face_dir = -1.0 if side == 1 else 1.0
-        # 原图侧身朝左、食指指左下方：文件在右边才镜像，指手才对着文件
+        # 原图侧身朝左、食指指左前方：文件在右边才镜像，指手才对着文件
         self.mirror = side == -1
-        stop_x = cx + side * gap
-        stop_y = it["b"] / dpr + self.H * 0.02
+        # 站位：让站直时的指尖正好压到文件中间（横向压图标中部，纵向对准图标中心高度）
+        tip_tx = cx + side * icon_w * 0.28
+        tip_h = self.tip_h_stand()
+        stop_x = tip_tx + side * self.tip_dx_stand()
+        stop_y = (it["b"] + it["y"]) / 2.0 / dpr + tip_h
         stop_x = max(scr.left() + mar, min(stop_x, scr.right() - mar))
-        stop_y = min(stop_y, scr.bottom() - 36)
+        stop_y = min(max(stop_y, scr.top() + self.Hh * 0.4), scr.bottom() - 30)
         self.walk_target = QPointF(stop_x, stop_y)
         # 确认后要“扑过去吃掉”的落点：文件图标正上方
         self.file_anchor = QPointF(cx, min(it["b"] / dpr - self.H * 0.02, scr.bottom() - 56))
