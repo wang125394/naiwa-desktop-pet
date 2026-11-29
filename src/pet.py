@@ -1060,12 +1060,11 @@ class Pet(QWidget):
             if self.dialog or (self.busy_states() and self.state != "idle"):
                 return
             scr = self.screen_geo()
-            ppx = QPoint(int(pt.x()), int(pt.y()))
-            if any(c in DESKTOP_CLASSES for c in window_class_at(ppx.x(), ppx.y())) is False:
-                return
+            if self.geometry().contains(pt):
+                return   # 点在奶蛙自身上就交给它的右键菜单
             fx = pt.x() + self.draw_w * 0.30
             fy = pt.y() + self.H * 0.30
-            fx = max(scr.left() + self.Ww * 0.55, min(fx, scr.right() - self.Ww * 0.30))
+            fx = max(scr.left() + self.Ww * 0.55, min(fx, scr.right() - self.Ww * 0.55))
             fy = max(scr.top() + self.Hh * 0.60, min(fy, scr.bottom() - 54))
             self.feet = QPointF(float(fx), float(fy))
             self.mirror = False
