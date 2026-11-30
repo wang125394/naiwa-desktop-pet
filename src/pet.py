@@ -35,6 +35,16 @@ FRAME_FILES = {
     "idle": "0_original.png",
     "walk1": "walk1.png",
     "walk2": "walk2.png",
+    # 走向文件的两相走姿（正面 3/4，真换腿）
+    "walk3a": "walk3a.png",
+    "walk3b": "walk3b.png",
+    # 运球两相（右键"浪子篮球"）
+    "walk5a": "walk5a.png",
+    "walk5b": "walk5b.png",
+    "walk4a": "walk4a.png",
+    "walk4b": "walk4b.png",
+    "ball1": "ball1.png",
+    "ball2": "ball2.png",
     # 3/4 侧身朝左的走姿帧：走向文件时正对着文件方向走
     "walkL1": "walkL1.png",
     "walkL2": "walkL2.png",
@@ -45,7 +55,22 @@ FRAME_FILES = {
     "mouth": "mouth.png",
     "chew": "chew.png",
     "full": "full.png",
+    # 蹲着“拉”的憋劲姿势
+    "poop": "poop.png",
+    # 真人式奔跑两相：一帧抬膝前跨、一帧蹬地后伸，交替成跑步循环
+    "run1": "run1.png",
+    "run2": "run2.png",
+    # 跑步的反相位（另一条腿抬起），和 run1 交替成真跑步
+    "run3": "run3.png",
+    # 走向文件用的真人式走路两相：手脚交叉摆动（前脚与对侧手臂同时向前）
+    "walkW1": "walkX1.png",
+    "walkW2": "walkX2.png",
+    # 吃完舔嘴
+    "lick": "lick.png",
 }
+
+# mouth.png 里嘴的位置（按 alpha/粉色像素测出的归一化坐标）
+MOUTH_FX, MOUTH_FY = 0.501, 0.315
 
 
 def rpath(*parts):
@@ -133,6 +158,47 @@ def recycle(path):
         return rc == 0
     except Exception:
         return False
+
+
+def backup_file(path, limit=80 * 1024 * 1024):
+    """吃掉之前先把内容存一份，等会儿“拉”出来时原样吐回桌面"""
+    try:
+        if not path or not os.path.isfile(path):
+            return None
+        if os.path.getsize(path) > limit:
+            return None
+        with open(path, "rb") as f:
+            data = f.read()
+        return {"path": path, "data": data}
+    except Exception:
+        return None
+
+
+def notify_shell_create(path):
+    """让桌面立刻刷新出新文件（不然要等资源管理器自己发现）"""
+    try:
+        shell32.SHChangeNotify(2, 0x0005, ctypes.c_wchar_p(path), None)   # SHCNE_CREATE, SHCNF_PATHW
+    except Exception:
+        pass
+
+
+def restore_file(bk):
+    """把吃下去的东西“拉”回原处：写回原路径；同名已存在就加 (1)(2)"""
+    if not bk:
+        return None
+    path, data = bk["path"], bk["data"]
+    try:
+        root, ext = os.path.splitext(path)
+        target, n = path, 1
+        while os.path.exists(target) and n < 40:
+            target = "%s (%d)%s" % (root, n, ext)
+            n += 1
+        with open(target, "wb") as f:
+            f.write(data)
+        notify_shell_create(target)
+        return target
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------- 桌面图标
@@ -232,6 +298,88 @@ DESKTOP_CLASSES = {"SysListView32", "SHELLDLL_DefView", "Progman", "WorkerW",
                    "SysHeader32", "DirectUIHWND", "CtrlNotifySink"}
 
 
+# ------------------------------------------------------------ 鼠标钩子（防漏点）
+_click_lock = threading.Lock()
+_click_events = []            # [(x, y)] 物理像素坐标
+_hook_active = False
+
+
+def start_mouse_hook():
+    """装一个低级鼠标钩子：闪一下就松开的极短点击也不会被轮询漏掉"""
+    global _hook_active
+    try:
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        WH_MOUSE_LL = 14
+        WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0201, 0x0202
+
+        class MSLLHOOKSTRUCT(ctypes.Structure):
+            _fields_ = [("pt", w.POINT), ("mouseData", w.DWORD),
+                        ("flags", w.DWORD), ("time", w.DWORD),
+                        ("dwExtraInfo", ctypes.c_void_p)]
+
+        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_void_p, ctypes.c_void_p)
+        pressed = {}
+
+        # 声明参数类型，避免大整数（lParam 指针）转换溢出把整条钩子链弄断
+        u32.SetWindowsHookExW.restype = ctypes.c_void_p
+        u32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                       ctypes.c_void_p, ctypes.c_void_p]
+        u32.CallNextHookEx.restype = ctypes.c_int
+
+        def proc(nCode, wParam, lParam):
+            try:
+                if nCode >= 0:
+                    info = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                    x, y = int(info.pt.x), int(info.pt.y)
+                    if wParam == WM_LBUTTONDOWN:
+                        pressed["p"] = (x, y, time.time())
+                    elif wParam == WM_LBUTTONUP and "p" in pressed:
+                        px, py, t0 = pressed.pop("p")
+                        if time.time() - t0 < 0.8 and abs(x - px) + abs(y - py) < 14:
+                            with _click_lock:
+                                _click_events.append((x, y))
+            except Exception:
+                pass
+            try:
+                return u32.CallNextHookEx(None, nCode, wParam, lParam)
+            except Exception:
+                return 0
+
+        cb = HOOKPROC(proc)
+
+        def run():
+            global _hook_active
+            try:
+                h = u32.SetWindowsHookExW(WH_MOUSE_LL, cb, None, 0)
+                if not h:
+                    return
+                _hook_active = True
+                msg = w.MSG()
+                while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    u32.TranslateMessage(ctypes.byref(msg))
+                    u32.DispatchMessageW(ctypes.byref(msg))
+            except Exception:
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        return cb
+    except Exception:
+        return None
+
+
+def pop_clicks():
+    with _click_lock:
+        out = list(_click_events)
+        _click_events.clear()
+    return out
+
+
+_hook_ref = None      # 保住回调引用，别被 GC
+
+
+
 def window_class_at(x, y):
     """点 (物理像素) 处的窗口类名链，用来确认点在桌面上而不是别的窗口"""
     pt = w.POINT(int(x), int(y))
@@ -275,9 +423,18 @@ def resolve_path(name):
                 if os.path.exists(p + ext):
                     return p + ext
         try:
+            stem = os.path.splitext(name)[0].casefold()
             for e in os.listdir(d):
-                if os.path.splitext(e)[0] == os.path.splitext(name)[0]:
-                    return os.path.join(d, e)
+                full = os.path.join(d, e)
+                if not os.path.isfile(full):
+                    continue
+                if os.path.splitext(e)[0].casefold() == stem:
+                    return full
+                if e.casefold() == name.casefold():
+                    return full
+                # 名字里带点（比如 11月29日 (1).mp3）也能对上
+                if e.rsplit(".", 1)[0].casefold() == stem:
+                    return full
         except Exception:
             pass
     return None
@@ -417,6 +574,9 @@ class Pet(QWidget):
             pm = QPixmap(rpath("assets", fn))
             self.frames[key] = pm
         self.scaled = {}
+        self.walk_lean = 0.0
+        self.action_name = None
+        self.action_t = 0.0
         self.tinted = {}
         self.tint_cache = {}
 
@@ -430,10 +590,15 @@ class Pet(QWidget):
         # 右键召唤开关：默认开启，可随时关（设置会记住）
         self.qsettings = QSettings("NaiwaPet", "NaiwaPet")
         self.summon_enabled = self.qsettings.value("summon_enabled", True, type=bool)
+        # 吃掉的文件内容备份（“拉”出来时用）
+        self.eaten_backup = None
+        self._pooped = False
+        self.poop_path = None
 
         self.walk_target = None
         self.eat_to = None
         self.file_anchor = None
+        self.icon_center = None
         self.walk_speed = 190.0
         self.after_eat_leave = True
         self.mirror = False
@@ -445,6 +610,8 @@ class Pet(QWidget):
         self.away_air = False
         self.away_vx = 0.0
         self.away_vy = 0.0
+        # 拉出来的那一坨（透明 PNG）
+        self.pile_pm = QPixmap(rpath("assets", "poop_pile.png"))
 
         self.resize_self(self.H)
         scr = QApplication.primaryScreen().availableGeometry()
@@ -611,6 +778,38 @@ class Pet(QWidget):
         """站直时指尖相对脚底中心的水平偏移（向左为正，单位像素）"""
         return (0.5 - self.HAND_FX) * self.draw_w
 
+    def mouth_h(self):
+        """张着嘴那一帧里嘴心离脚底（地线）的高度（像素）"""
+        return self.draw_h - self.ground_off - MOUTH_FY * self.draw_h
+
+    def mouth_dx(self):
+        """嘴心相对脚底中心的水平偏移（镜像后自动反向，单位像素）"""
+        dx = -(0.5 - MOUTH_FX) * self.draw_w
+        return -dx if self.mirror else dx
+
+    def lead_amount(self):
+        """吃的时候整个人向前探：脚不动，身体压过去让嘴够到文件（不是整个人站上去）"""
+        if self.state != "eat_open" or getattr(self, "icon_center", None) is None:
+            return 0.0, 0.0, 0.0
+        prog = min(1.0, self.t / 0.26)
+        prog = prog * prog * (3 - 2 * prog)          # 缓入
+        # 用脚底（真实屏幕坐标）算，不能用窗口内的 anchor（anchor 是常量）
+        mx = self.feet.x() + self.mouth_dx()
+        my = self.feet.y() - self.mouth_h()
+        dx = self.icon_center.x() - mx
+        dy = self.icon_center.y() - my
+        rot = 0.0
+        if abs(dx) > 2:
+            # 嘴离地约 mouth_h 高，绕脚底转一点就能把嘴送到文件那边
+            deg = math.degrees(math.asin(max(-0.8, min(0.8, dx / max(1.0, self.mouth_h())))))
+            rot = max(-24.0, min(24.0, deg))
+            if self.mirror:
+                rot = -rot          # 先旋转后镜像，镜像时要反一下才往文件那边倒
+        dx = max(-self.draw_w * 0.36, min(self.draw_w * 0.36, dx))
+        dy = max(-self.draw_h * 0.30, min(self.draw_h * 0.16, dy))
+        # 注意：translate 在 scale(-1,1) 之前做，镜像不会翻转平移量，所以 dx 直接用
+        return dx * prog, dy * prog, rot * prog
+
     def hand_global(self):
         """指着文件的那只手的屏幕坐标（随缩放/镜像/下蹲换算）"""
         k = max(0.72, min(1.0, getattr(self, "point_k", 1.0)))
@@ -666,8 +865,17 @@ class Pet(QWidget):
         if not keep_t:
             self.t = 0.0
 
+    def play_action(self, name):
+        """右键菜单里的表演动作：闪电步 / 浪子篮球 / 深蹲"""
+        if self.busy_states():
+            return
+        self.action_name = name
+        self.action_t = 0.0
+        self._act_beat = -1
+        self.set_state("action")
+
     def busy_states(self):
-        return self.state in ("eat_dash", "eat_open", "chew", "full", "laugh2",
+        return self.state in ("eat_dash", "eat_open", "chew", "lick", "full", "laugh2", "poop",
                               "walk_away", "walk_return")
 
     # ---------------- 主循环 ----------------
@@ -697,6 +905,7 @@ class Pet(QWidget):
                 if int(t / 0.42) != getattr(self, "_sprint_beat", -1):
                     self._sprint_beat = int(t / 0.42)
                     play_sound("step.wav")
+                # 跑起来左右腿交替：两帧不同相位的奔跑帧来回换（视频里就是一脚高一脚低）
                 self.feet = QPointF(self.feet.x() + spd * dt, self.feet.y())
             self.sync_window()
             if self.feet.x() > scr.right() + self.Ww * 0.45 or t > 3.2:
@@ -713,12 +922,15 @@ class Pet(QWidget):
                 vx = self.walk_target.x() - self.feet.x()
                 if abs(vx) > 6:
                     self.face_dir = 1.0 if vx > 0 else -1.0
+                    # 朝右走就镜像（侧视图镜像后仍是侧视，腿的前后关系不变），朝左走用原图
                     self.mirror = vx > 0
+                # 两帧本身就是左右脚交替，不再逐拍镜像（镜像会让画面左右翻面）
                 dist = math.hypot(self.walk_target.x() - self.feet.x(),
                                   self.walk_target.y() - self.feet.y())
-                spd = max(105.0, min(300.0, dist / 6.5))
+                spd = max(90.0, min(150.0, dist / 9.0))
+                gait_ph = (t * 4.0) % 1.0
             elif st == "walk_return":
-                spd = 170
+                spd = 150
             if int(t / 0.62) != getattr(self, "_step_beat", -1):
                 self._step_beat = int(t / 0.62)
                 play_sound("step.wav")
@@ -745,16 +957,24 @@ class Pet(QWidget):
                 self.open_dialog()
         elif st == "eat_dash":
             if self.move_feet(self.eat_to, 320 * dt):
+                # 张大嘴的那一刻文件就进回收站，之后不再吐回来
+                if self.target_path:
+                    recycle(self.target_path)
+                    self.target_path = None
+                self.eaten_backup = None
+                self.show_food = True
                 self.set_state("eat_open")
         elif st == "eat_open":
             if t > 0.7:
+                self.show_food = False
                 self.set_state("chew")
                 play_sound("chomp.wav")
         elif st == "chew":
             if t > 2.1:
-                if self.target_path:
-                    recycle(self.target_path)
-                    self.target_path = None
+                self.set_state("lick")
+        elif st == "lick":
+            # 吃完舔一下嘴：舌头在嘴边抹一圈
+            if t > 0.95:
                 self.set_state("full")
                 play_sound("burp.wav")
         elif st == "full":
@@ -764,15 +984,38 @@ class Pet(QWidget):
         elif st == "laugh2":
             if t > 3.2:
                 if self.after_eat_leave:
-                    scr = self.screen_geo()
-                    self.walk_target = QPointF(scr.right() + self.Ww * 0.6, self.feet.y() - 20)
-                    # 起跑帧原图朝左，往右冲就镜像过去
-                    self.mirror = True
-                    self.away_run = False
-                    self._sprint_beat = -1
-                    self.set_state("walk_away")
+                    # 笑完蹲下来放个屁，然后起跑跑出屏幕
+                    self._pooped = False
+                    self.set_state("poop")
                 else:
                     self.set_state("idle")
+        elif st == "action":
+            self.action_t += dt
+            an = self.action_name or "light"
+            if an == "light":
+                beat, gap, dur = 0.14, "step.wav", 2.8
+            elif an == "ball":
+                beat, gap, dur = 0.32, "whoosh.wav", 3.2
+            else:
+                beat, gap, dur = 0.62, "burp.wav", 2.6
+            if int(self.action_t / beat) != getattr(self, "_act_beat", -1):
+                self._act_beat = int(self.action_t / beat)
+                play_sound(gap)
+            if self.action_t > dur:
+                self.action_name = None
+                self.set_state("idle")
+        elif st == "poop":
+            if not self._pooped and t > 0.95:
+                self._pooped = True
+                play_sound("toot.wav")
+            if t > 2.0:
+                scr = self.screen_geo()
+                self.walk_target = QPointF(scr.right() + self.Ww * 0.6, self.feet.y() - 20)
+                # 起跑帧原图朝左，往右冲就镜像过去
+                self.mirror = True
+                self.away_run = False
+                self._sprint_beat = -1
+                self.set_state("walk_away")
 
     def move_feet(self, target, step_len):
         cur = self.feet
@@ -799,6 +1042,26 @@ class Pet(QWidget):
             bob = math.sin(ph / 2.8 * 2 * math.pi) * self.H * 0.006
             sy = 1 + math.sin(ph / 2.8 * 2 * math.pi) * 0.006
             sx = 2 - sy
+        elif st == "action":
+            # 右键点出来的小表演（切菜单里的"表演动作"）
+            at = self.action_t
+            an = self.action_name or "light"
+            if an == "light":
+                # 闪电步：原地高频换腿踩点，噼里啪啦一顿快步
+                key = "walk3a" if int(at * 7.0) % 2 == 0 else "walk3b"
+                bob = -abs(math.sin(at * 7.0 * math.pi)) * self.H * 0.018
+                rot = math.sin(at * 13.0) * 1.2
+            elif an == "ball":
+                # 浪子篮球：两相运球，球从上打到地面
+                key = "ball1" if int(at * 3.2) % 2 == 0 else "ball2"
+                bob = -abs(math.sin(at * 3.2 * math.pi)) * self.H * 0.014
+                rot = 0.0
+            elif an == "squat":
+                # 深蹲：蹲下去再站起来，一上一下
+                ph = (at * 1.5) % 1.0
+                key = "poop" if ph < 0.5 else "walk3a"
+                bob = 0.0
+                rot = 0.0
         elif st == "walk_away":
             dn = -1.0 if self.mirror else 1.0
             if t < 0.5:
@@ -810,37 +1073,34 @@ class Pet(QWidget):
                 sx = 1.0 + math.sin(t * 13.0) * 0.010
                 bob = math.sin(t * 20.0) * self.H * 0.006
             else:
-                # 弹射起跑：侧身大步幅狂冲，身体大幅前倾，冲出屏幕
-                hz = 14.0
-                key = "walkL1" if int(t * hz) % 2 == 0 else "walkL2"
-                ph = (t * hz) % 1.0
-                rot = dn * 12.0 + math.sin(ph * 2 * math.pi) * 3.0 * dn
-                sy = 1.02 + abs(math.sin(ph * math.pi)) * 0.02
-                sx = 1.04 - abs(math.sin(ph * math.pi)) * 0.02
-                bob = -abs(math.sin(ph * math.pi)) * self.H * 0.045
+                # 冲刺跑：视频里那种一脚高抬、一脚蹬地的跑，两帧逐拍交替换腿
+                ph = (t * 12.4) % 1.0
+                key = "run1" if int(t * 12.4) % 2 == 0 else "run3"
+                stride = abs(math.sin(ph * math.pi))
+                rot = math.sin(ph * 2 * math.pi) * 2.0
+                sy = 1.0 + stride * 0.030
+                sx = 1.0 - stride * 0.020
+                bob = -stride * self.H * 0.028
         elif st in ("walk_to_file", "walk_return"):
             if st == "walk_to_file":
-                # 走向文件：用侧身走姿，正对着文件那边走（朝右时镜像）
-                hz = 4.0
-                key = "walkL1" if int(t * hz) % 2 == 0 else "walkL2"
+                # 走向文件：侧身朝左的三视图走姿，两帧真换腿（左脚一步、右脚一步）；
+                # 文件在右边就整张镜像过去（侧视图镜像后还是侧视，脚的前后关系不变）
+                hz = 3.1
+                key = "walk5a" if int(t * hz) % 2 == 0 else "walk5b"
             else:
                 hz = 8.0
                 key = "walk1" if int(t * hz) % 2 == 0 else "walk2"
             ph = (t * hz) % 1.0
             if st == "walk_to_file":
-                # 每帧一步：落脚压一下、抬脚拔高，身体跟着一起晃，手脚摆动看得出来
-                bob = -abs(math.sin(ph * math.pi)) * self.H * 0.055
+                # 小步走：只有极轻微的落地贴合，身体朝目标方向微微前倾（不再靠镜像翻面）
+                bob = -abs(math.sin(ph * math.pi)) * self.H * 0.004
+                rot = 0.0
+                sy = 1.0
+                sx = 1.0
             else:
                 bob = -abs(math.sin(ph * math.pi)) * self.H * 0.035
             # 朝文件走过去时身体前倾、正对着文件方向（镜像时旋转要反向抵消）
-            lean = 0.0
-            if st == "walk_to_file":
-                fd = getattr(self, "face_dir", 0.0)
-                lean = 5.0 * fd * (-1.0 if self.mirror else 1.0)
-                rot = lean + math.sin(ph * 2 * math.pi) * 3.6
-                sy = 1 + abs(math.sin(ph * math.pi)) * 0.030
-                sx = 2 - sy
-            else:
+            if st != "walk_to_file":
                 rot = math.sin(ph * 2 * math.pi) * 6.5
                 sy = 1 + abs(math.sin(ph * math.pi)) * 0.02
                 sx = 2 - sy
@@ -875,39 +1135,93 @@ class Pet(QWidget):
             sy = 0.945
             sx = 1.0 + math.sin(t * 2 * math.pi / 0.42) * 0.035
             rot = math.sin(t * 2 * math.pi / 0.42) * 0.8
+        elif st == "lick":
+            # 舔嘴：舌头左右抹，头跟着小幅度点一点
+            key = "lick"
+            wob = math.sin(t * 2 * math.pi / 0.95 * 2.0)
+            sy = 1.0 + wob * 0.010
+            sx = 1.0 - wob * 0.008
+            rot = 1.6 * math.sin(t * 5.4)
+            bob = -abs(math.sin(t * 5.4)) * self.H * 0.006
         elif st == "full":
             key = "full"
             sy = 1.0 + math.sin(t * 2 * math.pi / 1.1) * 0.018
             sx = 1.0 + math.sin(t * 2 * math.pi / 1.1) * 0.010
             rot = math.sin(t * 3.0) * 2.0
+        elif st == "poop":
+            # 蹲到底憋着使劲：身子小幅抖、憋气时整个人往上顶一下再压下去
+            key = "poop"
+            strain = math.sin(t * 17.0)
+            rot = strain * 1.6
+            sy = 1.0 + strain * 0.012
+            sx = 2 - sy
+            if 0.45 < t <= 0.95:
+                bob = -self.H * 0.012 * abs(math.sin(t * 12.0))
+            elif 0.95 < t <= 1.25:
+                bob = -self.H * 0.020 * (1.0 - (t - 0.95) / 0.30)
+            else:
+                bob = math.sin(t * 4.0) * self.H * 0.003
         return key, sx, sy, rot, bob
 
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform, True)
+        p.save()
         key, sx, sy, rot, bob = self.pose()
         pm = self.current_pm(key)
         # 起跑帧的身体在画布里位置偏上，往下补一段让它真的蹲在地上
-        low_fix = self.draw_h * 0.127 if key == "start" else 0.0
+        low_fix = 0.0
+        if key == "start":
+            low_fix = self.draw_h * 0.127
+        elif key == "poop":
+            low_fix = self.draw_h * 0.079
+        elif key == "run1":
+            # 跑步帧脚底在画布里比走姿高，按 alpha bbox 往下补，两帧补到同一条地线不跳
+            low_fix = self.draw_h * 0.0495
+        elif key == "run2":
+            low_fix = self.draw_h * 0.0245
+        elif key == "run3":
+            low_fix = self.draw_h * 0.0473
+        elif key == "walk4a":
+            low_fix = self.draw_h * (-0.0228)
+        elif key == "walk4b":
+            low_fix = self.draw_h * (-0.0184)
+        elif key == "walk5a":
+            low_fix = self.draw_h * (-0.0200)
+        elif key == "walk5b":
+            low_fix = self.draw_h * (-0.0173)
+        elif key == "ball1":
+            low_fix = self.draw_h * 0.0612
+        elif key == "ball2":
+            low_fix = self.draw_h * 0.0412
         # 3D 立体感：脚底接触阴影 + 身体投影
         grounded = True
         if grounded:
-            sw = self.draw_w * 0.62
-            sh = self.draw_h * 0.050
-            g = QRadialGradient(QPointF(self.anchor_x, self.anchor_y + 2), sw * 0.52)
-            g.setColorAt(0.0, QColor(20, 14, 6, 120))
-            g.setColorAt(0.55, QColor(20, 14, 6, 52))
-            g.setColorAt(1.0, QColor(20, 14, 6, 0))
             p.setPen(Qt.NoPen)
+            # 外圈：一层很淡的环境投影，范围收紧，别在浅色桌面上糊成一片灰
+            sw2 = self.draw_w * 0.70
+            g2 = QRadialGradient(QPointF(self.anchor_x, self.anchor_y + 3), sw2 * 0.50)
+            g2.setColorAt(0.0, QColor(28, 20, 10, 60))
+            g2.setColorAt(0.50, QColor(28, 20, 10, 22))
+            g2.setColorAt(1.0, QColor(28, 20, 10, 0))
+            p.setBrush(QBrush(g2))
+            p.drawEllipse(QPointF(self.anchor_x, self.anchor_y + 3), sw2 * 0.50, self.draw_h * 0.048)
+            # 内圈：脚底接触阴影，浓一点、窄一点，接地更实
+            sw = self.draw_w * 0.60
+            g = QRadialGradient(QPointF(self.anchor_x, self.anchor_y + 1), sw * 0.46)
+            g.setColorAt(0.0, QColor(16, 10, 4, 165))
+            g.setColorAt(0.50, QColor(16, 10, 4, 70))
+            g.setColorAt(1.0, QColor(16, 10, 4, 0))
             p.setBrush(QBrush(g))
-            p.drawEllipse(QPointF(self.anchor_x, self.anchor_y + 2), sw * 0.52, sh)
-        p.translate(self.anchor_x, self.anchor_y + bob + low_fix)
-        p.rotate(rot)
+            p.drawEllipse(QPointF(self.anchor_x, self.anchor_y + 1), sw * 0.46, self.draw_h * 0.030)
+        lead_dx, lead_dy, lead_rot = self.lead_amount()
+        p.translate(self.anchor_x + lead_dx, self.anchor_y + bob + low_fix + lead_dy)
+        p.rotate(rot + lead_rot)
         if self.mirror:
             p.scale(-1.0, 1.0)
         p.scale(sx, sy)
         shp = self.shadow_pm(key)
-        if grounded and shp is not None:
+        if grounded and shp is not None and key not in ("run1", "run2", "run3", "walk3a", "walk3b", "walk4a", "walk4b", "walk5a", "walk5b", "poop"):
             p.setOpacity(0.36)
             p.drawPixmap(QRectF(-self.draw_w / 2.0 + self.draw_w * 0.030,
                                 -self.draw_h + self.ground_off + self.draw_h * 0.042,
@@ -918,12 +1232,12 @@ class Pet(QWidget):
                             self.draw_w, self.draw_h),
                      pm, QRectF(0, 0, pm.width(), pm.height()))
 
-        # 吃东西时嘴边的“文件”
-        if self.state == "eat_open" and self.target_path:
+        # 吃东西时嘴边的小文件：正好卡在嘴里，一口缩进去
+        if self.state == "eat_open" and getattr(self, "show_food", False):
             prog = min(1.0, self.t / 0.7)
-            fs = self.H * 0.16 * (1 - 0.85 * prog)
-            cx = 0.0
-            cy = -self.H * 0.52 + prog * self.H * 0.02
+            fs = self.H * 0.115 * (1 - 0.92 * prog)
+            cx = (MOUTH_FX - 0.5) * self.draw_w
+            cy = -self.draw_h + self.ground_off + MOUTH_FY * self.draw_h
             p.setOpacity(1 - prog * 0.4)
             p.setPen(QPen(QColor(210, 210, 210), 1))
             p.setBrush(QBrush(QColor(255, 255, 255)))
@@ -933,6 +1247,39 @@ class Pet(QWidget):
                 y = cy - fs / 2 + fs * 0.30 + i * fs * 0.22
                 p.drawLine(QPointF(cx - fs * 0.34, y), QPointF(cx + fs * 0.34, y))
             p.setOpacity(1.0)
+        p.restore()
+
+        # 只有“噗”出来的气体，不画屎（用户要求）
+
+        # “噗”的一下放出来的那股气：黄绿色小云团边飘边散，散完就没了
+        if self.state == "poop" and 0.95 <= self.t <= 1.72:
+            age = self.t - 0.95
+            prog = min(1.0, age / 0.76)
+            side = -1.0 if self.mirror else 1.0
+            bx = self.anchor_x + side * self.draw_w * 0.16
+            by = self.anchor_y - self.draw_h * 0.085
+            p.setPen(Qt.NoPen)
+            for i in range(7):
+                ph = prog - i * 0.045
+                if ph <= 0:
+                    continue
+                r = self.draw_w * (0.085 + 0.16 * min(1.0, ph * 1.6 + i * 0.09))
+                dx = side * self.draw_w * (0.06 + 0.36 * ph) * (1 + i * 0.18)
+                dy = -self.draw_h * (0.02 + 0.20 * ph) * (1 + (i % 2) * 0.38)
+                # 别飘出窗口（不然会被窗口边裁出一条硬边）
+                lim = max(0.0, (self.Ww - 8) - bx - r)
+                dx = min(dx, lim) if side > 0 else max(dx, -lim)
+                alpha = int(235 * (1.0 - min(1.0, ph)) ** 1.7)
+                if alpha <= 0:
+                    continue
+                col = QColor(232, 240, 186, alpha)
+                g2 = QRadialGradient(QPointF(bx + dx, by + dy), r)
+                g2.setColorAt(0.0, col)
+                g2.setColorAt(0.55, QColor(236, 244, 198, int(alpha * 0.66)))
+                g2.setColorAt(1.0, QColor(232, 240, 186, 0))
+                p.setBrush(QBrush(g2))
+                p.drawEllipse(QPointF(bx + dx, by + dy), r, r * 0.82)
+            p.setBrush(Qt.NoBrush)
         p.end()
 
     # ---------------- 鼠标 ----------------
@@ -1005,6 +1352,10 @@ class Pet(QWidget):
         for i, (label, _) in enumerate(COLOR_SHIFTS):
             act = color_menu.addAction(label)
             act.triggered.connect(lambda _, ii=i: self.apply_color(ii))
+        act_menu = m.addMenu("表演动作")
+        for label, code in (("闪电步", "light"), ("浪子篮球", "ball"), ("深蹲", "squat")):
+            act = act_menu.addAction(label)
+            act.triggered.connect(lambda _, cc=code: self.play_action(cc))
         m.addSeparator()
         act_sum = m.addAction("召唤到鼠标这里")
         act_sum.triggered.connect(lambda: self.summon(QCursor.pos()))
@@ -1073,16 +1424,21 @@ class Pet(QWidget):
 
     # ---------------- 桌面点击检测 ----------------
     def on_poll(self):
-        down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
         p = QCursor.pos()
-        if down and not self.prev_down:
-            self.press_pt = p
-            self.press_t = time.time()
-        elif not down and self.prev_down:
-            dur = time.time() - self.press_t
-            if dur < 0.75 and (p - self.press_pt).manhattanLength() < 14:
-                self.handle_desktop_click(p)
-        self.prev_down = down
+        # 钩子抓到的点击优先（极短点击也不漏）
+        for (cx, cy) in pop_clicks():
+            dpr = QApplication.primaryScreen().devicePixelRatio() or 1.0
+            self.handle_desktop_click(QPoint(int(cx / dpr), int(cy / dpr)))
+        down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+        if not _hook_active:
+            if down and not self.prev_down:
+                self.press_pt = p
+                self.press_t = time.time()
+            elif not down and self.prev_down:
+                dur = time.time() - self.press_t
+                if dur < 0.75 and (p - self.press_pt).manhattanLength() < 14:
+                    self.handle_desktop_click(p)
+            self.prev_down = down
         # 右键召唤：在桌面空白处点右键，奶蛙就"啪"地出现在鼠标旁边
         rdown = bool(user32.GetAsyncKeyState(0x02) & 0x8000)
         if rdown and not getattr(self, "prev_rdown", False):
@@ -1132,15 +1488,17 @@ class Pet(QWidget):
             return
         dpr = QApplication.primaryScreen().devicePixelRatio() or 1.0
         ppx = QPoint(int(pt.x() * dpr), int(pt.y() * dpr))
-        # 只有点在真正的桌面上才响应，避免误把别的窗口当成桌面
-        if not any(c in DESKTOP_CLASSES for c in window_class_at(ppx.x(), ppx.y())):
+        cls = window_class_at(ppx.x(), ppx.y())
+        on_desktop = any(c in DESKTOP_CLASSES for c in cls)
+        # 类名偶尔读不到（桌面窗口刚重建/坐标换算抖动）：只要点到图标本身，照样响应
+        if not on_desktop and cls:
             return
         hit = None
         for it in self.icons:
             if it["x"] <= ppx.x() <= it["r"] and it["y"] <= ppx.y() <= it["b"]:
                 hit = it
                 break
-        if hit is None:
+        if hit is None and on_desktop:
             # 点偏了一点也算：取 40 像素内最近的图标
             best, bd = None, 1e9
             for it in self.icons:
@@ -1156,7 +1514,8 @@ class Pet(QWidget):
 
     def approach_icon(self, it, dpr):
         path = resolve_path(it["name"])
-        if not path or not os.path.isfile(path):
+        # 文件、图片、文档、快捷方式、文件夹都算：文件夹也能整个丢进回收站
+        if not path or not os.path.exists(path):
             return
         self.target_path = path
         self.pending_name = it["name"]
@@ -1194,14 +1553,21 @@ class Pet(QWidget):
         stop_x = max(scr.left() + mar, min(stop_x, scr.right() - mar))
         stop_y = min(max(stop_y, scr.top() + self.Hh * 0.4), scr.bottom() - 30)
         self.walk_target = QPointF(stop_x, stop_y)
-        # 确认后要“扑过去吃掉”的落点：文件图标正上方
-        self.file_anchor = QPointF(cx, min(it["b"] / dpr - self.H * 0.02, scr.bottom() - 56))
+        # 确认后"探头去吃"：朝文件方向挪一小步（side 是站位那侧，所以要取反），
+        # 剩下的距离靠吃饭时整个人往前探（见 lead_amount），脚不会踩到图标上
+        eat_x = stop_x - side * (icon_w * 0.45)
+        eat_y = stop_y
+        self.icon_center = QPointF(cx, (it["b"] + it["y"]) / 2.0 / dpr)
+        self.file_anchor = QPointF(eat_x, eat_y)
         self.set_state("walk_to_file")
 
     def open_dialog(self):
         name = getattr(self, "pending_name", "") or os.path.basename(self.target_path or "")
         if not name and self.target_path:
             name = os.path.basename(self.target_path)
+        # 文件夹吃下去是整包进回收站，弹窗里标一下，别误删
+        if self.target_path and os.path.isdir(self.target_path) and name:
+            name = name + "（整个文件夹）"
         self.dialog = AskDialog(name, self)
         self.dialog.answered.connect(self.on_answer)
         geo = self.geometry()
@@ -1307,6 +1673,7 @@ def tint_pixmap(pm, hue_shift_deg):
 
 # ---------------------------------------------------------------- main
 def main():
+    global _hook_ref
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
@@ -1314,6 +1681,7 @@ def main():
     icon_path = rpath("assets", "pet.ico")
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
+    _hook_ref = start_mouse_hook()
     pet = Pet()
     pet.show()
     sys.exit(app.exec_())
@@ -1321,6 +1689,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
 
 
 

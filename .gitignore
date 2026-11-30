@@ -16,3 +16,12 @@ dist/
 # Python
 __pycache__/
 *.pyc
+
+# 调试抽帧与临时图
+build/rc*/
+build/rec/
+build/vid*/
+build/walkref/
+build/*.bin
+build/*.jpg
+build/*.jpeg

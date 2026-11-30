@@ -114,7 +114,8 @@ def process(name):
 if __name__ == "__main__":
     files = ["0_original.jpg", "laugh_raw.png", "point_raw.png", "mouth_raw.png",
              "chew_raw.png", "full_raw.png", "walk1_raw.png", "walk2_raw.png",
-             "walkL1_raw.png", "walkL2_raw.png", "start_raw.png", "point2_raw.png"]
+             "walkL1_raw.png", "walkL2_raw.png", "start_raw.png", "point2_raw.png", "poop_raw.png", "run1_raw.png", "run2_raw.png", "walkW1_raw.png", "walkW2_raw.png", "lick_raw.png", "walkX1_raw.png", "walkX2_raw.png", "run3_raw.png",
+                 "walk3a_raw.png", "walk3b_raw.png", "ball1_raw.png", "ball2_raw.png", "walk4a_raw.png", "walk4b_raw.png", "walk5a_raw.png", "walk5b_raw.png"]
     meta = {}
     for f in files:
         try:
